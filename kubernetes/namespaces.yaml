@@ -1,0 +1,91 @@
+# =============================================================================
+# Kubernetes Namespaces for ML Workloads
+# =============================================================================
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ml-training
+  labels:
+    app.kubernetes.io/name: ml-training
+    app.kubernetes.io/part-of: eks-neuron-demo
+    purpose: training
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ml-inference
+  labels:
+    app.kubernetes.io/name: ml-inference
+    app.kubernetes.io/part-of: eks-neuron-demo
+    purpose: inference
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: neuron-system
+  labels:
+    app.kubernetes.io/name: neuron-system
+    app.kubernetes.io/part-of: eks-neuron-demo
+    purpose: neuron-device-management
+---
+# ResourceQuotas for training namespace
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: training-quota
+  namespace: ml-training
+spec:
+  hard:
+    requests.cpu: "64"
+    requests.memory: 256Gi
+    limits.cpu: "128"
+    limits.memory: 512Gi
+    aws.amazon.com/neuron: "16"
+---
+# ResourceQuotas for inference namespace
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: inference-quota
+  namespace: ml-inference
+spec:
+  hard:
+    requests.cpu: "32"
+    requests.memory: 128Gi
+    limits.cpu: "64"
+    limits.memory: 256Gi
+    aws.amazon.com/neuron: "8"
+---
+# LimitRange for training namespace
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: training-limits
+  namespace: ml-training
+spec:
+  limits:
+    - default:
+        cpu: "4"
+        memory: 16Gi
+      defaultRequest:
+        cpu: "2"
+        memory: 8Gi
+      type: Container
+---
+# LimitRange for inference namespace
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: inference-limits
+  namespace: ml-inference
+spec:
+  limits:
+    - default:
+        cpu: "2"
+        memory: 8Gi
+      defaultRequest:
+        cpu: "1"
+        memory: 4Gi
+      type: Container
+

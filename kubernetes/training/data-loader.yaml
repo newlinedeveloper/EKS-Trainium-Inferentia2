@@ -1,0 +1,171 @@
+# =============================================================================
+# Data Loader Job for Training Dataset Preparation
+# =============================================================================
+# This Job prepares and caches training data for the Mistral 7B training job.
+# It downloads datasets from HuggingFace and pre-processes them for training.
+# =============================================================================
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: data-loader-config
+  namespace: ml-training
+data:
+  DATASET_NAME: "wikitext"
+  DATASET_CONFIG: "wikitext-2-raw-v1"
+  MAX_SEQ_LENGTH: "2048"
+  PREPROCESSING_NUM_WORKERS: "8"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: data-loader
+  namespace: ml-training
+  labels:
+    app.kubernetes.io/name: data-loader
+    app.kubernetes.io/part-of: eks-neuron-demo
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: data-loader
+    spec:
+      serviceAccountName: training-sa
+      restartPolicy: OnFailure
+      
+      # Run on system nodes (no Neuron required)
+      nodeSelector:
+        node-type: system
+      
+      containers:
+        - name: data-loader
+          image: public.ecr.aws/neuron/pytorch-training-neuronx:2.1.2-neuronx-py310-sdk2.19.1-ubuntu20.04
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -ex
+              
+              echo "Starting data preparation..."
+              
+              pip install -q datasets transformers
+              
+              python3 << 'EOF'
+              import os
+              from datasets import load_dataset
+              from transformers import AutoTokenizer
+              
+              # Configuration
+              dataset_name = os.environ.get("DATASET_NAME", "wikitext")
+              dataset_config = os.environ.get("DATASET_CONFIG", "wikitext-2-raw-v1")
+              max_seq_length = int(os.environ.get("MAX_SEQ_LENGTH", "2048"))
+              num_workers = int(os.environ.get("PREPROCESSING_NUM_WORKERS", "8"))
+              output_dir = "/data/processed"
+              
+              print(f"Loading dataset: {dataset_name}/{dataset_config}")
+              
+              # Load dataset
+              dataset = load_dataset(dataset_name, dataset_config)
+              
+              # Load tokenizer
+              tokenizer = AutoTokenizer.from_pretrained("mistralai/Mistral-7B-v0.1")
+              tokenizer.pad_token = tokenizer.eos_token
+              
+              def tokenize_function(examples):
+                  return tokenizer(
+                      examples["text"],
+                      truncation=True,
+                      max_length=max_seq_length,
+                      padding="max_length",
+                  )
+              
+              print("Tokenizing dataset...")
+              tokenized_dataset = dataset.map(
+                  tokenize_function,
+                  batched=True,
+                  num_proc=num_workers,
+                  remove_columns=dataset["train"].column_names,
+                  desc="Tokenizing",
+              )
+              
+              # Save processed dataset
+              os.makedirs(output_dir, exist_ok=True)
+              tokenized_dataset.save_to_disk(output_dir)
+              
+              print(f"Dataset saved to {output_dir}")
+              print(f"Train samples: {len(tokenized_dataset['train'])}")
+              print(f"Validation samples: {len(tokenized_dataset['validation'])}")
+              print(f"Test samples: {len(tokenized_dataset['test'])}")
+              
+              EOF
+              
+              echo "Data preparation complete!"
+          envFrom:
+            - configMapRef:
+                name: data-loader-config
+          env:
+            - name: HF_HOME
+              value: "/data/.cache"
+            - name: HUGGING_FACE_HUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: huggingface-token
+                  key: token
+                  optional: true
+          volumeMounts:
+            - name: data-storage
+              mountPath: /data
+          resources:
+            requests:
+              cpu: "4"
+              memory: 16Gi
+            limits:
+              cpu: "8"
+              memory: 32Gi
+      
+      volumes:
+        - name: data-storage
+          persistentVolumeClaim:
+            claimName: training-pvc
+---
+# Optional: CronJob for periodic data updates
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: data-refresh
+  namespace: ml-training
+  labels:
+    app.kubernetes.io/name: data-refresh
+spec:
+  schedule: "0 0 * * 0"  # Weekly on Sunday at midnight
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          serviceAccountName: training-sa
+          restartPolicy: OnFailure
+          nodeSelector:
+            node-type: system
+          containers:
+            - name: data-refresh
+              image: public.ecr.aws/neuron/pytorch-training-neuronx:2.1.2-neuronx-py310-sdk2.19.1-ubuntu20.04
+              command:
+                - /bin/bash
+                - -c
+                - |
+                  echo "Refreshing training data..."
+                  # Add data refresh logic here
+                  echo "Data refresh complete!"
+              resources:
+                requests:
+                  cpu: "2"
+                  memory: 8Gi
+                limits:
+                  cpu: "4"
+                  memory: 16Gi
+

@@ -1,0 +1,91 @@
+# =============================================================================
+# Kubernetes Services for Inference
+# =============================================================================
+---
+# ClusterIP Service for internal communication
+apiVersion: v1
+kind: Service
+metadata:
+  name: mistral-inference
+  namespace: ml-inference
+  labels:
+    app.kubernetes.io/name: mistral-inference
+    app.kubernetes.io/part-of: eks-neuron-demo
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mistral-inference
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+      protocol: TCP
+---
+# LoadBalancer Service for external access
+apiVersion: v1
+kind: Service
+metadata:
+  name: mistral-inference-external
+  namespace: ml-inference
+  labels:
+    app.kubernetes.io/name: mistral-inference
+    app.kubernetes.io/part-of: eks-neuron-demo
+  annotations:
+    # AWS Load Balancer Controller annotations
+    service.beta.kubernetes.io/aws-load-balancer-type: "external"
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+    service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-path: "/health"
+    service.beta.kubernetes.io/aws-load-balancer-healthcheck-interval: "30"
+    service.beta.kubernetes.io/aws-load-balancer-cross-zone-load-balancing-enabled: "true"
+spec:
+  type: LoadBalancer
+  selector:
+    app.kubernetes.io/name: mistral-inference
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8000
+      protocol: TCP
+---
+# Ingress for ALB-based routing (alternative to NLB)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mistral-inference-ingress
+  namespace: ml-inference
+  labels:
+    app.kubernetes.io/name: mistral-inference
+    app.kubernetes.io/part-of: eks-neuron-demo
+  annotations:
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/healthcheck-path: /health
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "30"
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+    alb.ingress.kubernetes.io/group.name: eks-neuron-demo
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: mistral-inference
+                port:
+                  number: 80
+---
+# PodDisruptionBudget for high availability
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mistral-inference-pdb
+  namespace: ml-inference
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mistral-inference
+

@@ -1,0 +1,162 @@
+# =============================================================================
+# AWS Neuron Device Plugin for Kubernetes
+# =============================================================================
+# This DaemonSet deploys the Neuron device plugin to expose Trainium and
+# Inferentia2 devices as schedulable resources in Kubernetes.
+# =============================================================================
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: neuron-device-plugin
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: neuron-device-plugin
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes/status"]
+    verbs: ["patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: neuron-device-plugin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: neuron-device-plugin
+subjects:
+  - kind: ServiceAccount
+    name: neuron-device-plugin
+    namespace: kube-system
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: neuron-device-plugin
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: neuron-device-plugin
+    app.kubernetes.io/part-of: eks-neuron-demo
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neuron-device-plugin
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neuron-device-plugin
+    spec:
+      serviceAccountName: neuron-device-plugin
+      tolerations:
+        # Tolerate all taints - we need to run on Neuron nodes
+        - operator: Exists
+      priorityClassName: system-node-critical
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: "aws.amazon.com/neuron"
+                    operator: In
+                    values: ["true"]
+              - matchExpressions:
+                  - key: "node-type"
+                    operator: In
+                    values: ["trainium", "inferentia"]
+      containers:
+        - name: neuron-device-plugin
+          image: public.ecr.aws/neuron/neuron-device-plugin:2.19.16.0
+          imagePullPolicy: Always
+          env:
+            - name: KUBECONFIG
+              value: ""
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            privileged: true
+            capabilities:
+              add: ["SYS_ADMIN"]
+          volumeMounts:
+            - name: device-plugin
+              mountPath: /var/lib/kubelet/device-plugins
+            - name: neuron-dir
+              mountPath: /dev
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+      volumes:
+        - name: device-plugin
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+        - name: neuron-dir
+          hostPath:
+            path: /dev
+---
+# Neuron Scheduler Extension (optional but recommended for optimal placement)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neuron-scheduler
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: neuron-scheduler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: neuron-scheduler
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: neuron-scheduler
+    spec:
+      serviceAccountName: neuron-device-plugin
+      nodeSelector:
+        node-type: system
+      containers:
+        - name: neuron-scheduler
+          image: public.ecr.aws/neuron/neuron-scheduler:2.19.16.0
+          imagePullPolicy: Always
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          ports:
+            - containerPort: 12345
+              name: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 12345
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 12345
+            initialDelaySeconds: 5
+            periodSeconds: 10
+

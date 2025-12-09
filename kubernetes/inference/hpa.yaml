@@ -1,0 +1,123 @@
+# =============================================================================
+# Horizontal Pod Autoscaler for Inference
+# =============================================================================
+# Scales inference pods based on CPU utilization and custom metrics
+# =============================================================================
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: mistral-inference-hpa
+  namespace: ml-inference
+  labels:
+    app.kubernetes.io/name: mistral-inference
+    app.kubernetes.io/part-of: eks-neuron-demo
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mistral-7b-inference
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    # Scale based on CPU utilization
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+    # Scale based on memory utilization
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+        - type: Percent
+          value: 100
+          periodSeconds: 60
+      selectPolicy: Max
+---
+# KEDA ScaledObject for more advanced scaling (optional)
+# Requires KEDA to be installed in the cluster
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keda-config
+  namespace: ml-inference
+data:
+  keda-scaledobject.yaml: |
+    apiVersion: keda.sh/v1alpha1
+    kind: ScaledObject
+    metadata:
+      name: mistral-inference-keda
+      namespace: ml-inference
+    spec:
+      scaleTargetRef:
+        name: mistral-7b-inference
+      minReplicaCount: 2
+      maxReplicaCount: 8
+      pollingInterval: 15
+      cooldownPeriod: 300
+      triggers:
+        # Scale based on Prometheus metrics
+        - type: prometheus
+          metadata:
+            serverAddress: http://prometheus-server.monitoring:9090
+            metricName: http_requests_total
+            threshold: "100"
+            query: sum(rate(http_requests_total{service="mistral-inference"}[2m]))
+        # Scale based on queue length (if using a message queue)
+        - type: prometheus
+          metadata:
+            serverAddress: http://prometheus-server.monitoring:9090
+            metricName: inference_queue_length
+            threshold: "10"
+            query: sum(inference_queue_pending_requests{service="mistral-inference"})
+---
+# VerticalPodAutoscaler for resource right-sizing (optional)
+# Requires VPA to be installed in the cluster
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vpa-config
+  namespace: ml-inference
+data:
+  vpa.yaml: |
+    apiVersion: autoscaling.k8s.io/v1
+    kind: VerticalPodAutoscaler
+    metadata:
+      name: mistral-inference-vpa
+      namespace: ml-inference
+    spec:
+      targetRef:
+        apiVersion: apps/v1
+        kind: Deployment
+        name: mistral-7b-inference
+      updatePolicy:
+        updateMode: "Auto"
+      resourcePolicy:
+        containerPolicies:
+          - containerName: inference-server
+            minAllowed:
+              cpu: "2"
+              memory: 8Gi
+            maxAllowed:
+              cpu: "8"
+              memory: 32Gi
+            controlledResources: ["cpu", "memory"]
+
